@@ -3,7 +3,7 @@
 
 const scope = new URL(self.registration.scope);
 const prefix = 'meridian-offline:' + scope.pathname + ':';
-const cacheName = prefix + '1eb48a2c61e61c2b';
+const cacheName = prefix + '8e95fe1df3b074dc';
 const files = ['./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 
 self.addEventListener('install',event => {

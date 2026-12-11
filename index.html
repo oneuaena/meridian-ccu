@@ -2270,7 +2270,24 @@ function markupScheduleRows(html) {
   const mainTable=template.content.querySelector('table#kbtable') || [...template.content.querySelectorAll('table')].find(
     table => [...table.rows].some(row => [...row.cells].filter(cell => weekdayNumber(cell.textContent)).length>=5));
   if (!mainTable) throw Error('没有识别到教务课表。请保存含星期列的 HTML 课表、导出 XLSX，或使用 WakeUp 的日历文件。');
-  return [...mainTable.rows].map(row => [...row.cells].map(cell => {
+  const occupied = [];
+  return [...mainTable.rows].map(row => {
+    const values = [];
+    const advance = () => { while ((occupied[values.length] || 0)>0) values.push(''); };
+    for (const cell of row.cells) {
+      advance();
+      const column=values.length;
+      values.push(scheduleGridCell(cell));
+      for (let n=1;n<cell.colSpan;n++) values.push('');
+      for (let n=0;n<cell.colSpan;n++) occupied[column+n]=cell.rowSpan;
+    }
+    advance();
+    occupied.forEach((n,index) => { occupied[index]=Math.max(0,n-1); });
+    return values;
+  });
+}
+
+function scheduleGridCell(cell) {
     const content=cell.querySelector('.kbcontent');
     if (!content) return cell.textContent.trim();
     return content.innerHTML.split(/-{5,}(?:\s*<br\s*\/?>)?/gi).map(part => {
@@ -2282,7 +2299,6 @@ function markupScheduleRows(html) {
       titleNode.innerHTML=title;
       return [titleNode.content.textContent.trim(),attributes('周次(节次)'),attributes('教室'),attributes('老师')].filter(Boolean).join('\n');
     }).filter(Boolean).join('\n-----\n');
-  }));
 }
 
 function parseScheduleGrid(rows,first,last,slots) {
@@ -2305,7 +2321,7 @@ function parseScheduleGrid(rows,first,last,slots) {
     row.forEach((cell,col) => {
       const day=columns[col];
       if (!day) return;
-      for (const block of String(cell ?? '').split(/\n\s*-{5,}\s*\n/)) {
+      for (const block of String(cell ?? '').split(/\r?\n\s*(?:-{5,}\s*\r?\n|\r?\n)/)) {
         const lines=block.trim().split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
         if (!lines.length || /^[-—]+$/.test(lines[0])) continue;
         const title=lines[0];
@@ -2318,7 +2334,7 @@ function parseScheduleGrid(rows,first,last,slots) {
         const start=clockTime(span[0]) || slots[firstNode]?.start;
         const end=clockTime(span[1]) || slots[lastNode]?.end;
         const onlyWeeks=weekLine.replace(/\d{1,2}(?:[-–—至]\d{1,2})?节/g,'');
-        const type=/单周/.test(onlyWeeks)?1:/双周/.test(onlyWeeks)?2:0;
+        const type=/单周|[（(]单[）)]/.test(onlyWeeks)?1:/双周|[（(]双[）)]/.test(onlyWeeks)?2:0;
         const room=extra.filter(x => x!==weekLine && x!==clockLine).join(' · ');
         for (const [startWeek,endWeek] of termWeeks(onlyWeeks,total)) {
           const entry=importedRange({title,day,start,end,startWeek,endWeek,type,room},monday);
@@ -2498,7 +2514,7 @@ const gpaModes = {
   official:'成绩单绩点'
 };
 function validGpa(value, limit) {
-  return value !== null && value !== undefined && String(value).trim() !== ''
+  return (typeof value === 'number' || typeof value === 'string') && String(value).trim() !== ''
     && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= limit;
 }
 function gpaMode() {
@@ -2557,7 +2573,7 @@ function gpaPage() {
           '<button type="button" class="iconbtn" aria-label="删除手填行" data-action="gpa-del"' + dataKey('value',r.index) + '>' + i('trash') + '</button>')
         + '</td></tr>';
     }).join('') + '</tbody></table></div>' : empty('还没有成绩', '可以在培养方案中录入课程成绩，或添加手填行。');
-  return heading('培养方案与学分','GPA 计算器','培养方案中的成绩会自动出现在这里。跨学期课程只计一次。')
+  return heading('培养方案与学分','GPA 计算器','培养方案中的成绩会自动出现在这里。跨学期课程只计一次。旧备份中与培养方案完全相同的手填成绩自动去重。')
     + panel('',filters(Object.entries(gpaModes),mode,'gpa-mode')
     + info(mode === 'official'
       ? '按录入的教务成绩单单课绩点做学分加权。未填写绩点的课程不计入该结果。'
@@ -2588,6 +2604,24 @@ function updateGpaField(input) {
   }
 }
 
+
+let workspaceInstallPrompt;
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  workspaceInstallPrompt = event;
+});
+async function installWorkspace() {
+  if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) {
+    inform('你已在独立窗口中打开 Meridian。');
+  } else if (workspaceInstallPrompt) {
+    const prompt = workspaceInstallPrompt;
+    workspaceInstallPrompt = null;
+    await prompt.prompt();
+  } else {
+    openDialog('添加到主屏幕', '<p>手机 Safari 可以在「分享」中选择「添加到主屏幕」。Chrome 或 Edge 可在浏览器菜单中选择「安装应用」或「添加到主屏幕」。</p>'
+      + '<p class="sub">首次联网打开后会缓存页面，随后可以离线查看已有课表、培养方案和计划。</p>');
+  }
+}
 
 
 // --- src/app.js ---
@@ -3038,7 +3072,8 @@ function homePage() {
     + panel('快速直达', '<div class="home-portals">'
       + link('研招网', catalog.links.grad) + link('教资报名', catalog.links.ntce) + link('国考专题', catalog.links.national) + routeLink('全国省考', 'portals', 'landmark') + '</div>',
       '<a class="textbtn" href="#portals">全部' + i('chevron') + '</a>')
-    + panel('数据与备份', '<p class="sub">' + storageMessage + '</p><div class="buttons spacer">' + action('工作台备份与恢复', 'backup', 'download') + '</div>')
+    + panel('数据与备份', '<p class="sub">' + storageMessage + '</p><div class="buttons spacer">' + action('工作台备份与恢复', 'backup', 'download')
+      + (document.querySelector('link[rel="manifest"]') ? action('添加到主屏幕','install-app','plus') : '') + '</div>')
     + '</div></div>';
 }
 
@@ -3379,7 +3414,7 @@ function courseSourceDetail(id) {
     + '<strong>修读进度与成绩记录</strong>'
     + '<div class="filters" style="margin:8px 0 10px">' + statusBtns + '</div>'
     + '<form id="course-score-form" class="row" style="flex-wrap:wrap"' + dataKey('id', id) + '>'
-    + '<label class="field" style="flex:1;min-width:140px"><span>成绩（0–100，可选，用于估算 GPA）</span><input name="score" type="number" min="0" max="100" step="0.5" placeholder="例如：88" value="' + escape(p.score) + '"></label>'
+    + '<label class="field" style="flex:1;min-width:140px"><span>成绩（0–100，可选，用于估算 GPA）</span><input name="score" type="number" min="0" max="100" step="any" placeholder="例如：88" value="' + escape(p.score) + '"></label>'
     + '<button class="btn primary" type="submit" style="align-self:flex-end">' + i('check') + '保存成绩</button></form>'
     + '<div class="grade-presets"><span class="sub">快速填入：</span>'
     + [['优 95', 95], ['良 85', 85], ['中 75', 75], ['及格 65', 65], ['清空', '']].map(([lbl, val]) =>
@@ -4251,6 +4286,7 @@ function parseBackup(raw) {
     intake: Number.isInteger(v.intake) && v.intake >= 2000 && v.intake <= academicYear ? v.intake : undefined,
     major: majorById(v.major)?.id || '',
     goal: Object.hasOwn(catalog.plans, v.goal) ? v.goal : '',
+    theme: ['light','dark'].includes(v.theme) ? v.theme : undefined,
     courseProgress: v.courseProgress && typeof v.courseProgress === 'object' ? v.courseProgress : {},
     careerSkills: v.careerSkills && typeof v.careerSkills === 'object' ? v.careerSkills : {},
     gpaRows: Array.isArray(v.gpaRows) ? v.gpaRows.slice(0, 200) : [],
@@ -4291,6 +4327,7 @@ async function restoreBackup(form) {
       }
       selectedStudyCourse = null;
       if (backup.goal !== undefined) state.goal = backup.goal;
+      if (backup.theme) { state.theme = backup.theme; document.documentElement.dataset.theme = state.theme; }
       if (backup.studyConfig) state.studyConfig = backup.studyConfig;
       Object.assign(state.courseProgress, backup.courseProgress);
       if (backup.gpaRows.length) state.gpaRows = dedupeAppend(state.gpaRows, backup.gpaRows, r => JSON.stringify([r?.name,r?.credits,r?.score,r?.official]));
@@ -4333,6 +4370,7 @@ const mutations = {
   'annual-window': d => annualWindowDetail(d.id),
   'feedback': d => feedbackDialog(d.value),
   'print': printWorkspace,
+  'install-app': installWorkspace,
   'quiz-apply': d => {
     state.goal = Object.hasOwn(catalog.plans, d.value) ? d.value : '';
     save();
@@ -4471,23 +4509,12 @@ const mutations = {
     save();
     refresh();
   },
-  'gpa-sample': () => {
-    state.gpaRows = dedupeAppend(state.gpaRows,[
-      { name: '数学分析1', credits: 5, score: 88 },
-      { name: '高等代数1', credits: 4.5, score: 91 },
-      { name: '空间解析几何', credits: 3, score: 86 },
-      { name: '大学外语1', credits: 2, score: 82 }
-    ], r => JSON.stringify([r?.name,r?.credits,r?.score]));
-    refresh();
-    saved('已载入大一秋季示例课程');
-  },
   'gpa-del': d => {
     const idx = Number(d.value);
     if (Array.isArray(state.gpaRows)) state.gpaRows.splice(idx, 1);
     save();
     refresh();
   },
-  'gpa-clear': () => { state.gpaRows = []; save(); refresh(); },
   'menu': () => toggleMenu()
 };
 
